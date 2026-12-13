@@ -62,6 +62,24 @@ def jd_ut(dt_local):
     hour = dt.hour + dt.minute/60 + dt.second/3600 + dt.microsecond/3.6e9
     return swe.julday(dt.year, dt.month, dt.day, hour)
 
+def sunrise_sunset(day, lat=BIRTH_LAT, lon=BIRTH_LON):
+    """Return local sunrise/sunset using Swiss Ephemeris for the selected location."""
+    geopos = (lon, lat, 0.0)
+    midnight = datetime.combine(day, time(0, 0), TZ)
+    jd = jd_ut(midnight)
+    flags = swe.FLG_MOSEPH
+    rise_status, rise_time = swe.rise_trans(jd, swe.SUN, swe.CALC_RISE, geopos, 0, 0, flags)
+    set_status, set_time = swe.rise_trans(jd, swe.SUN, swe.CALC_SET, geopos, 0, 0, flags)
+    if rise_status < 0 or set_status < 0:
+        return None, None
+    def to_local(jd_value):
+        year, month, day_num, hour = swe.revjul(jd_value, swe.GREG_CAL)
+        h = int(hour); minute_float = (hour-h)*60
+        m = int(minute_float); sec = round((minute_float-m)*60)
+        return datetime(year, month, day_num, h, m, sec, tzinfo=ZoneInfo("UTC")).astimezone(TZ)
+    return to_local(rise_time[0]), to_local(set_time[0])
+
+
 def planet_positions(dt_local):
     jd = jd_ut(dt_local)
     flags = swe.FLG_MOSEPH | swe.FLG_SPEED | swe.FLG_SIDEREAL
@@ -127,8 +145,16 @@ def tithi_yoga_karana(pos):
       "Vajra","Siddhi","Vyatipata","Variyana","Parigha","Shiva","Siddha",
       "Sadhya","Shubha","Shukla","Brahma","Indra","Vaidhriti"]
     karana_names = ["Kimstughna","Bava","Balava","Kaulava","Taitila","Garaja","Vanija","Vishti"]
-    half = int(elong//6)
-    karana = karana_names[0] if half == 0 else karana_names[1 + (half-1)%7]
+    half = min(59, int(elong//6))
+    # 60 half-tithis: Kimstughna first, 7 movable karanas repeated
+    # through index 56, then the 3 fixed karanas at the month's end.
+    fixed_karanas = ["Shakuni", "Chatushpada", "Naga"]
+    if half == 0:
+        karana = "Kimstughna"
+    elif half <= 56:
+        karana = karana_names[1 + (half-1)%7]
+    else:
+        karana = fixed_karanas[half-57]
     return paksha, tithi, yoga_names[yoga_num], karana
 
 def vimshottari_at(dt_local):
@@ -201,14 +227,20 @@ def daily_report(day, close_hour=23, close_minute=55):
             else: out.append((score,s,e))
         return out
     buy=merge(buy); sell=merge(sell)
-    pos=planet_positions(datetime.combine(day,time(12),TZ))
-    paksha,tithi,yoga,karana=tithi_yoga_karana(pos)
-    moon_nak,pada,_,_=nak_info(pos["Moon"]["lon"])
-    md,ad=vimshottari_at(datetime.combine(day,time(12),TZ))
+    noon = datetime.combine(day,time(12),TZ)
+    pos=planet_positions(noon)
+    sunrise, sunset = sunrise_sunset(day)
+    panchang_time = sunrise if sunrise is not None else noon
+    panchang_pos = planet_positions(panchang_time)
+    paksha,tithi,yoga,karana=tithi_yoga_karana(panchang_pos)
+    moon_nak,pada,_,_=nak_info(panchang_pos["Moon"]["lon"])
+    md,ad=vimshottari_at(noon)
     return {"date":day,"score":avg,"direction":"Bullish bias" if avg>1.2 else "Bearish bias" if avg<-1.2 else "Neutral / mixed",
             "moon_sign":sign_name(pos["Moon"]["lon"]),"moon_nak":moon_nak,"pada":pada,
             "paksha":paksha,"tithi":tithi,"yoga":yoga,"karana":karana,
-            "md":md,"ad":ad,"positions":pos,"buy":buy,"sell":sell,"series":points}
+            "panchang_time":panchang_time,"sunrise":sunrise,"sunset":sunset,
+            "md":md,"ad":ad,"positions":pos,"panchang_positions":panchang_pos,
+            "buy":buy,"sell":sell,"series":points}
 
 def fmt_time(dt): return dt.strftime("%I:%M %p")
 
@@ -237,7 +269,7 @@ st.title("🪙 Gold Astro Intelligence — MCX")
 st.caption("Fixed Gold MCX natal chart + date-specific astronomical calculations (Swiss Ephemeris Moshier, Lahiri sidereal). Astrology scores are experimental hypotheses, not proven price forecasts.")
 with st.sidebar:
     st.header("Settings")
-    chosen=st.date_input("Report date (India)",value=date.today())
+    chosen=st.date_input("Report date (India)",value=datetime.now(TZ).date())
     days=st.slider("Forward calendar (days)",7,45,30)
     threshold=st.slider("Major-day score threshold",1.0,8.0,3.0,0.5)
     st.markdown("**Reference chart**")
@@ -256,6 +288,11 @@ col3.metric("Moon",f'{report["moon_sign"]} / {report["moon_nak"]}')
 col4.metric("Vimshottari",f'{report["md"]} / {report["ad"]}')
 
 st.subheader(f"Daily Panchang & Gochar — {chosen.strftime('%d %B %Y')}")
+sun_col1,sun_col2,sun_col3=st.columns(3)
+sun_col1.metric("Sunrise (Mumbai)", fmt_time(report["sunrise"]) if report["sunrise"] else "Unavailable")
+sun_col2.metric("Sunset (Mumbai)", fmt_time(report["sunset"]) if report["sunset"] else "Unavailable")
+sun_col3.metric("Panchang calculated at", fmt_time(report["panchang_time"]))
+st.caption("Tithi, Yoga, Karana and Moon Nakshatra are evaluated at local sunrise (traditional sunrise-based Panchang). Planetary transit table below is evaluated at 12:00 IST.")
 p1,p2,p3,p4=st.columns(4)
 p1.write(f"**Tithi:** {report['paksha']} {report['tithi']}")
 p2.write(f"**Nakshatra:** {report['moon_nak']} Pada {report['pada']}")
@@ -263,7 +300,7 @@ p3.write(f"**Yoga:** {report['yoga']}")
 p4.write(f"**Karana:** {report['karana']}")
 
 st.subheader("Graha positions (sidereal Lahiri)")
-st.caption("Transit house is counted from the fixed Scorpio natal Lagna in the uploaded chart; planetary longitude is geocentric.")
+st.caption("Transit house is counted from the fixed Scorpio natal Lagna in the uploaded chart; planetary longitude is geocentric. Positions shown for 12:00 IST on the selected date.")
 rows=[]
 for name,p in report["positions"].items():
     nak,pada,lord,_=nak_info(p["lon"])
@@ -290,6 +327,39 @@ st.subheader("Intraday score curve")
 chart=pd.DataFrame({"Time":[x[0].strftime("%H:%M") for x in report["series"]],
                     "Astro score":[x[1] for x in report["series"]]})
 st.line_chart(chart.set_index("Time"))
+
+st.subheader("Back-date history — date-wise reports")
+st.caption("Kisi bhi purani date ka report upar Report date se khol sakte ho. Neeche selected end-date se pichhle dino ka date-wise record aur CSV export hai.")
+history_end = st.date_input("History end date", value=chosen, key="history_end_date")
+history_days = st.slider("Pichhle kitne din ka record", 7, 90, 30, key="history_days")
+history_start = history_end - timedelta(days=history_days - 1)
+history_rows = []
+history_progress = st.progress(0, text="Historical reports calculate ho rahe hain...")
+history_dates = [history_start + timedelta(days=i) for i in range(history_days)]
+for idx, hist_day in enumerate(history_dates):
+    if hist_day.weekday() < 5:
+        hist = daily_report(hist_day, close_hour, close_minute)
+        history_rows.append({
+            "Date": hist_day.isoformat(),
+            "Day": hist_day.strftime("%A"),
+            "Score": round(hist["score"], 2),
+            "Trend": hist["direction"],
+            "Tithi": f'{hist["paksha"]} {hist["tithi"]}',
+            "Nakshatra": f'{hist["moon_nak"]} Pada {hist["pada"]}',
+            "Yoga": hist["yoga"],
+            "Karana": hist["karana"],
+            "MD/AD": hist["md"] + "/" + hist["ad"],
+            "BUY windows (IST)": "; ".join(f"{fmt_time(s)}-{fmt_time(e)}" for _, s, e in hist["buy"]),
+            "SELL windows (IST)": "; ".join(f"{fmt_time(s)}-{fmt_time(e)}" for _, s, e in hist["sell"]),
+        })
+    history_progress.progress((idx + 1) / history_days, text=f"Historical reports: {idx + 1}/{history_days}")
+history_progress.empty()
+history_df = pd.DataFrame(history_rows)
+st.caption(f"Showing {history_start.strftime('%d-%m-%Y')} to {history_end.strftime('%d-%m-%Y')}. Weekend dates are skipped; MCX holidays are not automatically detected.")
+st.dataframe(history_df, use_container_width=True, hide_index=True)
+st.download_button("Download back-date history CSV", history_df.to_csv(index=False).encode("utf-8"),
+                   file_name=f"gold_astro_history_{history_start.isoformat()}_to_{history_end.isoformat()}.csv",
+                   mime="text/csv", key="download_history_csv")
 
 st.subheader(f"Major-day calendar — next {days} days")
 future=[]
