@@ -6,6 +6,7 @@ from datetime import datetime, date, time, timedelta
 from zoneinfo import ZoneInfo
 import json
 import urllib.request
+from medini_engine import score_transits, directional_windows
 
 TZ = ZoneInfo("Asia/Kolkata")
 BIRTH_LOCAL = datetime(2003, 11, 10, 9, 0, 2, tzinfo=TZ)
@@ -111,31 +112,10 @@ def dms(lon):
     if m == 60: m=0; deg+=1
     return f"{deg:02d}°{m:02d}'{s:02d}\""
 
-def angular_distance(a,b):
-    d = abs(norm(a)-norm(b))
-    return min(d,360-d)
-
-def aspect_score(transit_name, transit_lon, natal_name, natal_lon):
-    dist = angular_distance(transit_lon,natal_lon)
-    best = min(ASPECTS, key=lambda x: abs(dist-x[0]))
-    orb = abs(dist-best[0])
-    if orb > 4.0: return 0.0
-    # Tighter aspects count more; exact aspect has full weight.
-    tightness = max(0.0, 1-orb/4.0)
-    return TRANSIT_WEIGHT[transit_name] * NATAL_WEIGHT.get(natal_name,0.5) * best[1] * tightness
-
 def astro_score(dt_local):
-    trans = planet_positions(dt_local)
-    total = 0.0
-    # Slow movers against natal points: broad background; fast Moon adds timing sensitivity.
-    for tname, pdata in trans.items():
-        for nname, nlon in NATAL.items():
-            if nname in ("Uranus","Neptune","Pluto"): continue
-            val = aspect_score(tname,pdata["lon"],nname,nlon)
-            if tname == "Moon": val *= 1.8
-            total += val
-    # Keep output scale stable and interpretable.
-    return max(-100.0, min(100.0, total*5.0))
+    # Medini-inspired feature score from timestamp-specific Lahiri transits.
+    score, _details = score_transits(planet_positions(dt_local), NATAL)
+    return score
 
 def tithi_yoga_karana(pos):
     sun, moon = pos["Sun"]["lon"], pos["Moon"]["lon"]
@@ -205,47 +185,32 @@ def vimshottari_at(dt_local):
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def daily_report(day, close_hour=23, close_minute=55):
-    # Sample the day at 30-minute resolution, MCX India local time.
-    start = datetime.combine(day,time(9,0),TZ)
-    end = datetime.combine(day,time(close_hour,close_minute),TZ)
-    points=[]
-    t=start
+    # Recalculate actual transit positions every 15 minutes; no top/bottom cherry-picking.
+    start = datetime.combine(day, time(9, 0), TZ)
+    end = datetime.combine(day, time(close_hour, close_minute), TZ)
+    points = []
+    t = start
     while t <= end:
-        score=astro_score(t)
-        points.append((t,score))
-        t += timedelta(minutes=30)
-    vals=[x[1] for x in points]
-    avg=sum(vals)/len(vals)
-    # Find strongest 60-minute blocks by rolling mean, no claim of certainty.
-    windows=[]
-    for i in range(len(points)-1):
-        windows.append(( (points[i][1]+points[i+1][1])/2, points[i][0], points[i+1][0]+timedelta(minutes=30)))
-    windows.sort(key=lambda x:x[0], reverse=True)
-    buy=windows[:3]
-    sell=sorted(windows,key=lambda x:x[0])[:3]
-    # Merge overlapping candidate blocks.
-    def merge(items):
-        items=sorted(items,key=lambda x:x[1]); out=[]
-        for score,s,e in items:
-            if out and s <= out[-1][2]:
-                old=out[-1]; out[-1]=(max(old[0],score),old[1],max(old[2],e))
-            else: out.append((score,s,e))
-        return out
-    buy=merge(buy); sell=merge(sell)
-    noon = datetime.combine(day,time(12),TZ)
-    pos=planet_positions(noon)
+        points.append((t, astro_score(t)))
+        t += timedelta(minutes=15)
+    vals = [x[1] for x in points]
+    avg = sum(vals) / len(vals) if vals else 0.0
+    buy, sell = directional_windows(points, threshold=0.35)
+    noon = datetime.combine(day, time(12), TZ)
+    pos = planet_positions(noon)
     sunrise, sunset = sunrise_sunset(day)
     panchang_time = sunrise if sunrise is not None else noon
     panchang_pos = planet_positions(panchang_time)
-    paksha,tithi,yoga,karana=tithi_yoga_karana(panchang_pos)
-    moon_nak,pada,_,_=nak_info(panchang_pos["Moon"]["lon"])
-    md,ad=vimshottari_at(noon)
-    return {"date":day,"score":avg,"direction":"Bullish bias" if avg>1.2 else "Bearish bias" if avg<-1.2 else "Neutral / mixed",
-            "moon_sign":sign_name(pos["Moon"]["lon"]),"moon_nak":moon_nak,"pada":pada,
-            "paksha":paksha,"tithi":tithi,"yoga":yoga,"karana":karana,
-            "panchang_time":panchang_time,"sunrise":sunrise,"sunset":sunset,
-            "md":md,"ad":ad,"positions":pos,"panchang_positions":panchang_pos,
-            "buy":buy,"sell":sell,"series":points}
+    paksha, tithi, yoga, karana = tithi_yoga_karana(panchang_pos)
+    moon_nak, pada, _, _ = nak_info(panchang_pos["Moon"]["lon"])
+    md, ad = vimshottari_at(noon)
+    return {"date": day, "score": avg,
+            "direction": "Bullish bias" if avg > 0.35 else "Bearish bias" if avg < -0.35 else "Neutral / mixed",
+            "moon_sign": sign_name(pos["Moon"]["lon"]), "moon_nak": moon_nak, "pada": pada,
+            "paksha": paksha, "tithi": tithi, "yoga": yoga, "karana": karana,
+            "panchang_time": panchang_time, "sunrise": sunrise, "sunset": sunset,
+            "md": md, "ad": ad, "positions": pos, "panchang_positions": panchang_pos,
+            "buy": buy, "sell": sell, "series": points}
 
 def fmt_time(dt): return dt.strftime("%I:%M %p")
 
@@ -292,7 +257,7 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 st.title("🪙 Gold Astro Intelligence — MCX")
-st.caption("Fixed Gold MCX natal chart + date-specific astronomical calculations (Swiss Ephemeris Moshier, Lahiri sidereal). Astrology scores are experimental hypotheses, not proven price forecasts.")
+st.caption("Fixed Gold MCX natal chart + date-wise Medini-inspired features (Swiss Ephemeris Moshier, Lahiri sidereal). Directional weights are research hypotheses, not validated forecasts.")
 with st.sidebar:
     st.header("Settings")
     chosen=st.date_input("Report date (India)",value=datetime.now(TZ).date())
@@ -389,7 +354,7 @@ for name,p in report["positions"].items():
 st.dataframe(pd.DataFrame(rows),use_container_width=True,hide_index=True)
 
 st.subheader("Intraday candidate windows — IST")
-st.caption("These are highest/lowest astrology-score windows from 30-minute samples, not execution signals. Confirm with price action, volume, volatility and risk controls.")
+st.caption("Continuous BUY/SELL bias intervals from 15-minute transit calculations; neutral intervals are omitted. Not execution signals. Confirm with price action, volume, volatility and risk controls.")
 a,b=st.columns(2)
 with a:
     st.markdown("**Potential BUY-bias windows**")
@@ -464,8 +429,9 @@ with st.expander("Fixed birth chart — source transcription"):
 with st.expander("How the score works / limitations"):
     st.markdown("""
 - Swiss Ephemeris Moshier calculations produce geocentric sidereal longitudes; Lahiri ayanamsa is selected.
-- Daily score is an experimental weighted sum of transit-to-natal aspects. The weights and 4° orb are visible in the source code.
-- Moon's aspect contribution is amplified for intraday timing. The top/bottom sampled blocks are reported as candidate windows.
+- Medini-inspired features include graha drishti, transit-to-fixed-natal-chart contacts, sign dignity, retrograde status and orb strength. Directional weights and 3° orb are explicit in medini_engine.py.
+- Transit positions are recalculated every 15 minutes. BUY/SELL windows are contiguous threshold crossings; arbitrary top-three/bottom-three overlapping blocks are removed.
+- This remains a heuristic research model, not a validated predictive edge. Validate against historical MCX OHLCV before using.
 - The software does **not** fetch MCX live prices, volume, news, contract expiry, exchange holidays or broker data.
 - It does **not** generate price targets, stop-losses or position sizes. Do not trade solely on this score.
 - A serious validation phase needs several years of MCX Gold OHLCV data, walk-forward testing, slippage/brokerage and out-of-sample results. Thresholds should be calibrated only on past data and tested on unseen data.
