@@ -1,3 +1,7 @@
 streamlit>=1.40
 pyswisseph>=2.10.3
 pandas>=2.2
+smartapi-python
+pyotp
+requests
+streamlit-autorefresh
