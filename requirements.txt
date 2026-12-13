@@ -4,3 +4,4 @@ pandas>=2.2
 smartapi-python
 pyotp
 requests
+streamlit-autorefresh
