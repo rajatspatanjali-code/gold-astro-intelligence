@@ -5,3 +5,6 @@ smartapi-python
 pyotp
 requests
 streamlit-autorefresh
+logzero
+websocket-client
+pycryptodome
