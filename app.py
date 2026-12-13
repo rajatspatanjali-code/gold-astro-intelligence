@@ -325,25 +325,56 @@ p2.write(f"**Nakshatra:** {report['moon_nak']} Pada {report['pada']}")
 p3.write(f"**Yoga:** {report['yoga']}")
 p4.write(f"**Karana:** {report['karana']}")
 
+def flatten_api_json(value, prefix=""):
+    """Turn nested API JSON into a readable two-column table."""
+    rows = []
+    if isinstance(value, dict):
+        for key, child in value.items():
+            path = f"{prefix} › {key}" if prefix else str(key)
+            rows.extend(flatten_api_json(child, path))
+    elif isinstance(value, list):
+        if not value:
+            rows.append({"Field": prefix, "Value": "[]"})
+        else:
+            for index, child in enumerate(value):
+                rows.extend(flatten_api_json(child, f"{prefix} [{index}]"))
+    else:
+        rows.append({"Field": prefix, "Value": str(value)})
+    return rows
+
 st.subheader("Independent online Astro-data cross-check")
-st.caption("Selected date ke liye Kundli Studio ke public Lahiri natal-based Gochara aur Panchang endpoints se alag data manga jaata hai. Yeh fixed Gold natal chart ko replace nahi karta; sirf daily transit/Panchang ka second-source comparison hai.")
+st.caption("Selected date ke liye Jagannatha Hora endpoint se second-source data manga jaata hai. Yeh fixed Gold natal chart ko replace nahi karta. Connection successful hone ka matlab data ki accuracy independently prove hona nahi hai.")
 with st.spinner("Online date-specific Gochar aur Panchang verify ho raha hai..."):
     api_gochar = external_api("/gochara", chosen)
     api_panchang = external_api("/panchang", chosen)
 api_c1, api_c2 = st.columns(2)
 with api_c1:
+    st.markdown("**External natal-based Gochara**")
     if api_gochar["ok"]:
-        st.success("External natal-based Gochara API connected")
-        st.json(api_gochar["data"].get("gochar", api_gochar["data"]))
+        st.success("API response received")
+        gochar_data = api_gochar["data"].get("gochara", api_gochar["data"])
+        gochar_rows = flatten_api_json(gochar_data)
+        st.dataframe(pd.DataFrame(gochar_rows), use_container_width=True, hide_index=True)
+        natal_ref = gochar_data.get("natal_ref", {}) if isinstance(gochar_data, dict) else {}
+        api_lagna = natal_ref.get("lagna_degree") if isinstance(natal_ref, dict) else None
+        if isinstance(api_lagna, (int, float)):
+            app_lagna = NATAL["Ascendant"] % 30
+            difference = abs(float(api_lagna) - app_lagna)
+            st.metric("API natal Lagna degree", f"{float(api_lagna):.4f}°")
+            if difference > 0.10:
+                st.warning(f"Natal Lagna mismatch: fixed chart {app_lagna:.4f}° vs API {float(api_lagna):.4f}°. Is cross-check ko abhi verified na maanein.")
     else:
         st.warning("External Gochar API abhi available nahi: " + api_gochar["error"])
 with api_c2:
+    st.markdown("**External Panchang**")
     if api_panchang["ok"]:
-        st.success("External Panchang API connected")
-        st.json(api_panchang["data"].get("panchang", api_panchang["data"]))
+        st.success("API response received")
+        panchang_data = api_panchang["data"].get("panchang", api_panchang["data"])
+        panchang_rows = flatten_api_json(panchang_data)
+        st.dataframe(pd.DataFrame(panchang_rows), use_container_width=True, hide_index=True)
     else:
         st.warning("External Panchang API abhi available nahi: " + api_panchang["error"])
-st.caption("Source: Kundli Studio public API. API response unavailable hone par Swiss Ephemeris calculation hi use hoti hai; external values silently substitute nahi hoti.")
+st.caption("Endpoint host: jagannatha-hora-359167915530.europe-west1.run.app. External response sirf comparison ke liye hai; main report Swiss Ephemeris se banti hai. Panchang comparison karte waqt dono sources ka calculation time aur location same hona zaroori hai.")
 
 st.subheader("Graha positions (sidereal Lahiri)")
 st.caption("Transit house is counted from the fixed Scorpio natal Lagna in the uploaded chart; planetary longitude is geocentric. Positions shown for 12:00 IST on the selected date.")
