@@ -127,8 +127,16 @@ def tithi_yoga_karana(pos):
       "Vajra","Siddhi","Vyatipata","Variyana","Parigha","Shiva","Siddha",
       "Sadhya","Shubha","Shukla","Brahma","Indra","Vaidhriti"]
     karana_names = ["Kimstughna","Bava","Balava","Kaulava","Taitila","Garaja","Vanija","Vishti"]
-    half = int(elong//6)
-    karana = karana_names[0] if half == 0 else karana_names[1 + (half-1)%7]
+    half = min(59, int(elong//6))
+    # 60 half-tithis: Kimstughna first, 7 movable karanas repeated
+    # through index 56, then the 3 fixed karanas at the month's end.
+    fixed_karanas = ["Shakuni", "Chatushpada", "Naga"]
+    if half == 0:
+        karana = "Kimstughna"
+    elif half <= 56:
+        karana = karana_names[1 + (half-1)%7]
+    else:
+        karana = fixed_karanas[half-57]
     return paksha, tithi, yoga_names[yoga_num], karana
 
 def vimshottari_at(dt_local):
@@ -237,7 +245,7 @@ st.title("🪙 Gold Astro Intelligence — MCX")
 st.caption("Fixed Gold MCX natal chart + date-specific astronomical calculations (Swiss Ephemeris Moshier, Lahiri sidereal). Astrology scores are experimental hypotheses, not proven price forecasts.")
 with st.sidebar:
     st.header("Settings")
-    chosen=st.date_input("Report date (India)",value=date.today())
+    chosen=st.date_input("Report date (India)",value=datetime.now(TZ).date())
     days=st.slider("Forward calendar (days)",7,45,30)
     threshold=st.slider("Major-day score threshold",1.0,8.0,3.0,0.5)
     st.markdown("**Reference chart**")
