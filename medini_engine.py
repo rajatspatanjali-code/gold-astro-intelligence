@@ -79,29 +79,46 @@ def score_transits(transits, natal):
     return score, detail
 
 def directional_windows(points, threshold=0.35):
-    """Group consecutive 15-minute samples into non-overlapping bias windows."""
+    """Group consecutive samples into non-overlapping, half-open bias windows.
+
+    Each sample represents the interval beginning at its timestamp and ending
+    at the next sample timestamp. The final sample uses the last observed
+    cadence. Thus a 09:00 sample followed by 09:15 belongs to [09:00, 09:15).
+    """
     if not points:
         return [], []
+    if len(points) > 1:
+        cadence = points[-1][0] - points[-2][0]
+    else:
+        from datetime import timedelta
+        cadence = timedelta(minutes=15)
+    if cadence.total_seconds() <= 0:
+        raise ValueError("Sample timestamps must be strictly increasing")
+
     buy, sell = [], []
     active = None
     start = None
     values = []
-    last_time = None
-    def finish():
+
+    def finish(end_time):
         nonlocal active, start, values
         if active and values:
-            item = (sum(values) / len(values), start, last_time)
+            item = (sum(values) / len(values), start, end_time)
             (buy if active == "BUY" else sell).append(item)
         active, start, values = None, None, []
+
+    previous_time = None
     for timestamp, score in points:
+        if previous_time is not None and timestamp <= previous_time:
+            raise ValueError("Sample timestamps must be strictly increasing")
         side = "BUY" if score >= threshold else "SELL" if score <= -threshold else None
         if side != active:
-            finish()
+            finish(timestamp)
             if side:
-                active, start = side, timestamp
-                values = [score]
+                active, start, values = side, timestamp, [score]
         elif side:
             values.append(score)
-        last_time = timestamp
-    finish()
+        previous_time = timestamp
+
+    finish(points[-1][0] + cadence)
     return buy, sell
