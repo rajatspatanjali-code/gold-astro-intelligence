@@ -417,6 +417,94 @@ st.dataframe(future_df,use_container_width=True,hide_index=True)
 st.download_button("Download calendar CSV",future_df.to_csv(index=False).encode("utf-8"),
                    file_name=f"gold_astro_calendar_{chosen.isoformat()}.csv",mime="text/csv")
 
+st.subheader("Historical MCX price validation — CSV backtest")
+st.caption("Upload actual MCX GOLD futures OHLCV data. Timestamps must be IST bar-start times. One-minute bars are aggregated to 15-minute bars. This measures directional alignment only; it is not a broker-executable strategy and excludes fees, slippage and stop-loss/target rules.")
+market_file = st.file_uploader("Upload MCX Gold OHLCV CSV", type=["csv"], key="mcx_backtest_csv")
+if market_file is not None:
+    try:
+        market = pd.read_csv(market_file)
+        market.columns = [str(c).strip().lower() for c in market.columns]
+        time_col = next((c for c in ("datetime", "timestamp", "date_time", "time") if c in market.columns), None)
+        required = {"open", "high", "low", "close"}
+        missing = sorted(required - set(market.columns))
+        if time_col is None or missing:
+            st.error("CSV mein datetime/timestamp aur open, high, low, close columns zaroori hain. Volume optional hai.")
+        else:
+            parsed = pd.to_datetime(market[time_col], errors="coerce")
+            if parsed.isna().any():
+                raise ValueError("Datetime column mein invalid values hain.")
+            if parsed.dt.tz is None:
+                parsed = parsed.dt.tz_localize(TZ)
+            else:
+                parsed = parsed.dt.tz_convert(TZ)
+            market["datetime_ist"] = parsed
+            for col in ("open", "high", "low", "close"):
+                market[col] = pd.to_numeric(market[col], errors="coerce")
+            if market[list(required)].isna().any().any():
+                raise ValueError("OHLC columns mein blank ya non-numeric values hain.")
+            if "volume" in market.columns:
+                market["volume"] = pd.to_numeric(market["volume"], errors="coerce").fillna(0)
+            else:
+                market["volume"] = 0
+            market = market.sort_values("datetime_ist").drop_duplicates("datetime_ist")
+            market = market.set_index("datetime_ist")
+            bars15 = market.resample("15min", origin="start_day", offset="9h", label="left", closed="left").agg(
+                {"open":"first", "high":"max", "low":"min", "close":"last", "volume":"sum"}
+            ).dropna(subset=["open", "high", "low", "close"])
+            bars15 = bars15[(bars15.index.time >= time(9, 0)) & (bars15.index.time <= time(close_hour, close_minute))]
+            if len(bars15) > 10000:
+                st.error("Ek upload mein 10,000 se zyada 15-minute bars hain. Chhoti date range ki CSV upload karein.")
+            elif bars15.empty:
+                st.warning("09:00 IST ke baad valid MCX session bars nahi mile.")
+            else:
+                result_rows = []
+                with st.spinner(f"{len(bars15)} 15-minute market bars par astro score calculate ho raha hai..."):
+                    for stamp, bar in bars15.iterrows():
+                        score_value = astro_score(stamp.to_pydatetime())
+                        side = "BUY" if score_value >= 0.35 else "SELL" if score_value <= -0.35 else "NEUTRAL"
+                        move = float(bar["close"] - bar["open"])
+                        if side != "NEUTRAL" and abs(move) > 1e-9:
+                            signed_move = move if side == "BUY" else -move
+                            result_rows.append({
+                                "Date": stamp.date().isoformat(),
+                                "Time IST": stamp.strftime("%H:%M"),
+                                "Signal": side,
+                                "Astro score": round(score_value, 3),
+                                "Open": float(bar["open"]),
+                                "Close": float(bar["close"]),
+                                "Move (points)": round(move, 2),
+                                "Directional points": round(signed_move, 2),
+                                "Correct direction": signed_move > 0,
+                                "Volume": int(bar["volume"]),
+                            })
+                if result_rows:
+                    bt = pd.DataFrame(result_rows)
+                    wins = int(bt["Correct direction"].sum())
+                    trades = len(bt)
+                    accuracy = wins / trades * 100
+                    total_points = float(bt["Directional points"].sum())
+                    avg_points = total_points / trades
+                    m1, m2, m3, m4 = st.columns(4)
+                    m1.metric("Directional samples", trades)
+                    m2.metric("Direction match", f"{accuracy:.1f}%")
+                    m3.metric("Net directional points", f"{total_points:+.2f}")
+                    m4.metric("Average / sample", f"{avg_points:+.2f}")
+                    st.dataframe(bt, use_container_width=True, hide_index=True)
+                    daily_bt = bt.groupby("Date").agg(
+                        Samples=("Signal", "count"),
+                        Correct=("Correct direction", "sum"),
+                        Directional_points=("Directional points", "sum")
+                    ).reset_index()
+                    daily_bt["Accuracy %"] = (daily_bt["Correct"] / daily_bt["Samples"] * 100).round(1)
+                    st.markdown("**Date-wise backtest summary**")
+                    st.dataframe(daily_bt, use_container_width=True, hide_index=True)
+                    st.download_button("Download backtest results CSV", bt.to_csv(index=False).encode("utf-8"),
+                                       file_name="gold_astro_directional_backtest.csv", mime="text/csv")
+                else:
+                    st.warning("Is CSV mein threshold ±0.35 par koi non-neutral, non-doji sample nahi mila.")
+    except Exception as exc:
+        st.error(f"CSV validation/backtest error: {type(exc).__name__}: {exc}")
+
 with st.expander("Fixed birth chart — source transcription"):
     natal_rows=[]
     for n,lon in NATAL.items():
