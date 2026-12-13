@@ -4,7 +4,7 @@
 - The app computes geocentric sidereal positions with the installed Swiss Ephemeris Moshier ephemeris and Lahiri ayanamsa.
 - The fixed Gold MCX reference chart is transcribed from the user's AstroSage PDF, page 3. It is intentionally kept separate from daily transit calculations.
 - Daily tithi, yoga, karana and Moon nakshatra are evaluated at the calculated local sunrise for the reference location (Mumbai, matching the birth-chart location). The transit table is evaluated at 12:00 IST.
-- This is not a connection to the Drik Panchang website. No verified public official Drik Panchang API endpoint or credentials were supplied. Do not scrape the website or claim the data is Drik-sourced. A licensed/authorized API endpoint and key can be added as a provider adapter when available.
+- The app now also requests a date-specific independent comparison from the public Kundli Studio API (`/gochar` and `/panchang`) using Lahiri settings and the fixed chart's Mumbai coordinates. The external response is shown separately and does not overwrite the Swiss Ephemeris result or the fixed natal chart. Responses are cached for six hours; failures are shown and the local calculation remains available. This is not a Drik Panchang connection. Do not label it as Drik-sourced or scrape Drik Panchang. Sources: https://www.kundli.studio/api-mcp
 
 ## Market data
 - No MCX price is fabricated or inferred from the astrology score.
