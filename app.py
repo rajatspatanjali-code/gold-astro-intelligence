@@ -253,7 +253,15 @@ API_BASE = "https://jagannatha-hora-359167915530.europe-west1.run.app"
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def external_api(endpoint, day):
-    payload = {"date": day.isoformat(), "latitude": BIRTH_LAT, "longitude": BIRTH_LON, "timezone": 5.5, "place": "Mumbai", "ayanamsa_mode": "LAHIRI"}
+    if endpoint == "/gochara":
+        payload = {
+            "date": "2003-11-10", "time": "09:00:02", "place": "Mumbai",
+            "latitude": BIRTH_LAT, "longitude": BIRTH_LON, "timezone": 5.5,
+            "target_date": day.isoformat(), "target_time": "12:00:00",
+            "ayanamsa_mode": "LAHIRI", "node_type": "mean"
+        }
+    else:
+        payload = {"date": day.isoformat(), "latitude": BIRTH_LAT, "longitude": BIRTH_LON, "timezone": 5.5, "place": "Mumbai", "ayanamsa_mode": "LAHIRI"}
     request = urllib.request.Request(API_BASE + endpoint, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json", "User-Agent": "GoldAstroIntelligence/1.1"}, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=12) as response:
@@ -318,14 +326,14 @@ p3.write(f"**Yoga:** {report['yoga']}")
 p4.write(f"**Karana:** {report['karana']}")
 
 st.subheader("Independent online Astro-data cross-check")
-st.caption("Selected date ke liye Kundli Studio ke public Lahiri Gochar aur Panchang endpoints se alag data manga jaata hai. Yeh fixed Gold natal chart ko replace nahi karta; sirf daily transit/Panchang ka second-source comparison hai.")
+st.caption("Selected date ke liye Kundli Studio ke public Lahiri natal-based Gochara aur Panchang endpoints se alag data manga jaata hai. Yeh fixed Gold natal chart ko replace nahi karta; sirf daily transit/Panchang ka second-source comparison hai.")
 with st.spinner("Online date-specific Gochar aur Panchang verify ho raha hai..."):
-    api_gochar = external_api("/gochar", chosen)
+    api_gochar = external_api("/gochara", chosen)
     api_panchang = external_api("/panchang", chosen)
 api_c1, api_c2 = st.columns(2)
 with api_c1:
     if api_gochar["ok"]:
-        st.success("External Gochar API connected")
+        st.success("External natal-based Gochara API connected")
         st.json(api_gochar["data"].get("gochar", api_gochar["data"]))
     else:
         st.warning("External Gochar API abhi available nahi: " + api_gochar["error"])
