@@ -2,7 +2,7 @@ name: Unit tests
 
 on:
   push:
-    branches: [main, medini-v2, fix-window-boundaries]
+    branches: [main, medini-v2, fix-window-boundaries, price-action-pro-v1]
   pull_request:
     branches: [main]
 
