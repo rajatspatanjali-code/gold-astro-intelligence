@@ -7,6 +7,11 @@ import streamlit as st
 
 from price_action_engine import normalize_ohlcv, build_signals, backtest
 from angelone_feed import credentials_status, fetch_live_market_data
+from streamlit_autorefresh import st_autorefresh
+
+@st.cache_data(ttl=55, show_spinner=False)
+def cached_live_data(selected_instrument):
+    return fetch_live_market_data(selected_instrument)
 
 IST = ZoneInfo("Asia/Kolkata")
 st.set_page_config(page_title="Price Action Pro", page_icon="📈", layout="wide")
@@ -21,6 +26,9 @@ with st.sidebar:
     max_risk_atr = st.slider("Maximum SL distance (ATR)", 0.5, 2.5, 1.5, 0.1)
     rr_target = st.selectbox("Backtest exit target (R)", [1.5, 2.0, 2.5, 3.0, 3.5], index=2)
     st.caption("Signals are evaluated only after the 15m candle closes. The latest available closed 1h candle is used.")
+    auto_refresh = st.checkbox("Auto-refresh live data (60 sec)", value=False)
+    if auto_refresh and mode == "Live Angel One":
+        st_autorefresh(interval=60_000, limit=None, key="price_action_live_refresh")
 
 st.warning("Research/decision-support only. No auto-order execution. Verify contract, expiry, liquidity, spread and broker quotes before acting.")
 bars15 = bars1h = None
@@ -36,7 +44,7 @@ if mode == "Live Angel One":
             st.cache_data.clear()
         with st.spinner("Angel One se latest closed MCX candles la rahe hain..."):
             try:
-                bars15, bars1h, contract = fetch_live_market_data(instrument)
+                bars15, bars1h, contract = cached_live_data(instrument)
                 st.success(f"Connected • {contract['symbol']} • expiry {contract['expiry']} • updated {datetime.now(IST).strftime('%d-%m-%Y %H:%M:%S')} IST")
                 m1, m2, m3 = st.columns(3)
                 m1.metric("15m candles", len(bars15))
