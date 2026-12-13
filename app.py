@@ -62,6 +62,24 @@ def jd_ut(dt_local):
     hour = dt.hour + dt.minute/60 + dt.second/3600 + dt.microsecond/3.6e9
     return swe.julday(dt.year, dt.month, dt.day, hour)
 
+def sunrise_sunset(day, lat=BIRTH_LAT, lon=BIRTH_LON):
+    """Return local sunrise/sunset using Swiss Ephemeris for the selected location."""
+    geopos = (lon, lat, 0.0)
+    midnight = datetime.combine(day, time(0, 0), TZ)
+    jd = jd_ut(midnight)
+    flags = swe.FLG_MOSEPH
+    rise_status, rise_time = swe.rise_trans(jd, swe.SUN, swe.CALC_RISE, geopos, 0, 0, flags)
+    set_status, set_time = swe.rise_trans(jd, swe.SUN, swe.CALC_SET, geopos, 0, 0, flags)
+    if rise_status < 0 or set_status < 0:
+        return None, None
+    def to_local(jd_value):
+        year, month, day_num, hour = swe.revjul(jd_value, swe.GREG_CAL)
+        h = int(hour); minute_float = (hour-h)*60
+        m = int(minute_float); sec = round((minute_float-m)*60)
+        return datetime(year, month, day_num, h, m, sec, tzinfo=ZoneInfo("UTC")).astimezone(TZ)
+    return to_local(rise_time[0]), to_local(set_time[0])
+
+
 def planet_positions(dt_local):
     jd = jd_ut(dt_local)
     flags = swe.FLG_MOSEPH | swe.FLG_SPEED | swe.FLG_SIDEREAL
@@ -209,14 +227,20 @@ def daily_report(day, close_hour=23, close_minute=55):
             else: out.append((score,s,e))
         return out
     buy=merge(buy); sell=merge(sell)
-    pos=planet_positions(datetime.combine(day,time(12),TZ))
-    paksha,tithi,yoga,karana=tithi_yoga_karana(pos)
-    moon_nak,pada,_,_=nak_info(pos["Moon"]["lon"])
-    md,ad=vimshottari_at(datetime.combine(day,time(12),TZ))
+    noon = datetime.combine(day,time(12),TZ)
+    pos=planet_positions(noon)
+    sunrise, sunset = sunrise_sunset(day)
+    panchang_time = sunrise if sunrise is not None else noon
+    panchang_pos = planet_positions(panchang_time)
+    paksha,tithi,yoga,karana=tithi_yoga_karana(panchang_pos)
+    moon_nak,pada,_,_=nak_info(panchang_pos["Moon"]["lon"])
+    md,ad=vimshottari_at(noon)
     return {"date":day,"score":avg,"direction":"Bullish bias" if avg>1.2 else "Bearish bias" if avg<-1.2 else "Neutral / mixed",
             "moon_sign":sign_name(pos["Moon"]["lon"]),"moon_nak":moon_nak,"pada":pada,
             "paksha":paksha,"tithi":tithi,"yoga":yoga,"karana":karana,
-            "md":md,"ad":ad,"positions":pos,"buy":buy,"sell":sell,"series":points}
+            "panchang_time":panchang_time,"sunrise":sunrise,"sunset":sunset,
+            "md":md,"ad":ad,"positions":pos,"panchang_positions":panchang_pos,
+            "buy":buy,"sell":sell,"series":points}
 
 def fmt_time(dt): return dt.strftime("%I:%M %p")
 
@@ -264,6 +288,11 @@ col3.metric("Moon",f'{report["moon_sign"]} / {report["moon_nak"]}')
 col4.metric("Vimshottari",f'{report["md"]} / {report["ad"]}')
 
 st.subheader(f"Daily Panchang & Gochar — {chosen.strftime('%d %B %Y')}")
+sun_col1,sun_col2,sun_col3=st.columns(3)
+sun_col1.metric("Sunrise (Mumbai)", fmt_time(report["sunrise"]) if report["sunrise"] else "Unavailable")
+sun_col2.metric("Sunset (Mumbai)", fmt_time(report["sunset"]) if report["sunset"] else "Unavailable")
+sun_col3.metric("Panchang calculated at", fmt_time(report["panchang_time"]))
+st.caption("Tithi, Yoga, Karana and Moon Nakshatra are evaluated at local sunrise (traditional sunrise-based Panchang). Planetary transit table below is evaluated at 12:00 IST.")
 p1,p2,p3,p4=st.columns(4)
 p1.write(f"**Tithi:** {report['paksha']} {report['tithi']}")
 p2.write(f"**Nakshatra:** {report['moon_nak']} Pada {report['pada']}")
@@ -271,7 +300,7 @@ p3.write(f"**Yoga:** {report['yoga']}")
 p4.write(f"**Karana:** {report['karana']}")
 
 st.subheader("Graha positions (sidereal Lahiri)")
-st.caption("Transit house is counted from the fixed Scorpio natal Lagna in the uploaded chart; planetary longitude is geocentric.")
+st.caption("Transit house is counted from the fixed Scorpio natal Lagna in the uploaded chart; planetary longitude is geocentric. Positions shown for 12:00 IST on the selected date.")
 rows=[]
 for name,p in report["positions"].items():
     nak,pada,lord,_=nak_info(p["lon"])
