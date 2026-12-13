@@ -1,0 +1,326 @@
+import streamlit as st
+import swisseph as swe
+import pandas as pd
+import math
+from datetime import datetime, date, time, timedelta
+from zoneinfo import ZoneInfo
+
+TZ = ZoneInfo("Asia/Kolkata")
+BIRTH_LOCAL = datetime(2003, 11, 10, 9, 0, 2, tzinfo=TZ)
+BIRTH_LAT, BIRTH_LON = 19.4, 72.52
+
+# Sidereal longitudes in degrees, converted from DMS in AstroSage PDF p.3.
+# This is a fixed reference chart; do not silently regenerate or alter it.
+NATAL = {
+    "Ascendant": 233 + 6/60 + 47/3600,
+    "Sun": 180 + 23 + 24/60 + 57/3600,
+    "Moon": 30 + 5 + 14/60 + 2/3600,
+    "Mars": 300 + 17 + 7/60 + 32/3600,
+    "Mercury": 210 + 2 + 47/60 + 24/3600,
+    "Jupiter": 120 + 20 + 36/60 + 37/3600,
+    "Venus": 210 + 15 + 6/60 + 41/3600,
+    "Saturn": 60 + 19 + 5/60 + 51/3600,
+    "Rahu": 26 + 32/60 + 10/3600,
+    "Ketu": 180 + 26 + 32/60 + 10/3600,
+    "Uranus": 300 + 5 + 5/60 + 39/3600,
+    "Neptune": 270 + 16 + 31/60 + 47/3600,
+    "Pluto": 210 + 24 + 36/60 + 34/3600,
+}
+PLANETS = {
+    "Sun": swe.SUN, "Moon": swe.MOON, "Mars": swe.MARS,
+    "Mercury": swe.MERCURY, "Jupiter": swe.JUPITER,
+    "Venus": swe.VENUS, "Saturn": swe.SATURN,
+    "Rahu": swe.MEAN_NODE,
+}
+SIGNS = ["Aries","Taurus","Gemini","Cancer","Leo","Virgo",
+         "Libra","Scorpio","Sagittarius","Capricorn","Aquarius","Pisces"]
+NAKSHATRAS = ["Ashwini","Bharani","Krittika","Rohini","Mrigashira","Ardra",
+ "Punarvasu","Pushya","Ashlesha","Magha","Purva Phalguni","Uttara Phalguni",
+ "Hasta","Chitra","Swati","Vishakha","Anuradha","Jyeshtha","Mula",
+ "Purva Ashadha","Uttara Ashadha","Shravana","Dhanishta","Shatabhisha",
+ "Purva Bhadrapada","Uttara Bhadrapada","Revati"]
+NAK_LORDS = ["Ketu","Venus","Sun","Moon","Mars","Rahu","Jupiter","Saturn","Mercury"]
+VIM_YEARS = {"Ketu":7,"Venus":20,"Sun":6,"Moon":10,"Mars":7,
+             "Rahu":18,"Jupiter":16,"Saturn":19,"Mercury":17}
+VIM_ORDER = ["Ketu","Venus","Sun","Moon","Mars","Rahu","Jupiter","Saturn","Mercury"]
+YEAR_DAYS = 365.25636
+
+# The weights below are explicit, experimental astrology hypotheses, not validated market laws.
+TRANSIT_WEIGHT = {"Sun":0.8,"Moon":0.7,"Mars":-1.2,"Mercury":0.4,
+                  "Jupiter":1.4,"Venus":1.0,"Saturn":-1.5,"Rahu":-0.7,"Ketu":-0.7}
+NATAL_WEIGHT = {"Ascendant":1.0,"Sun":1.2,"Moon":1.0,"Mars":0.8,
+                "Mercury":0.6,"Jupiter":1.3,"Venus":1.0,"Saturn":0.8,
+                "Rahu":0.6,"Ketu":0.6}
+ASPECTS = [(0,0.55),(60,0.75),(90,-1.0),(120,1.25),(180,-0.75)]
+
+swe.set_sid_mode(swe.SIDM_LAHIRI)
+
+def norm(x): return x % 360
+
+def jd_ut(dt_local):
+    dt = dt_local.astimezone(ZoneInfo("UTC"))
+    hour = dt.hour + dt.minute/60 + dt.second/3600 + dt.microsecond/3.6e9
+    return swe.julday(dt.year, dt.month, dt.day, hour)
+
+def planet_positions(dt_local):
+    jd = jd_ut(dt_local)
+    flags = swe.FLG_MOSEPH | swe.FLG_SPEED | swe.FLG_SIDEREAL
+    out = {}
+    for name, body in PLANETS.items():
+        xx, ret = swe.calc_ut(jd, body, flags)
+        out[name] = {"lon": norm(xx[0]), "speed": xx[3], "retro": xx[3] < 0}
+    out["Ketu"] = {"lon": norm(out["Rahu"]["lon"] + 180),
+                   "speed": out["Rahu"]["speed"], "retro": out["Rahu"]["retro"]}
+    return out
+
+def sign_name(lon): return SIGNS[int(norm(lon)//30)]
+
+def nak_info(lon):
+    span = 360/27
+    idx = min(26, int(norm(lon)//span))
+    within = norm(lon) - idx*span
+    pada = min(4, int(within/(span/4))+1)
+    return NAKSHATRAS[idx], pada, NAK_LORDS[idx % 9], within/(span/4)
+
+def dms(lon):
+    x = norm(lon) % 30
+    deg = int(x); m = int((x-deg)*60); s = round((((x-deg)*60)-m)*60)
+    if s == 60: s=0; m+=1
+    if m == 60: m=0; deg+=1
+    return f"{deg:02d}°{m:02d}'{s:02d}\""
+
+def angular_distance(a,b):
+    d = abs(norm(a)-norm(b))
+    return min(d,360-d)
+
+def aspect_score(transit_name, transit_lon, natal_name, natal_lon):
+    dist = angular_distance(transit_lon,natal_lon)
+    best = min(ASPECTS, key=lambda x: abs(dist-x[0]))
+    orb = abs(dist-best[0])
+    if orb > 4.0: return 0.0
+    # Tighter aspects count more; exact aspect has full weight.
+    tightness = max(0.0, 1-orb/4.0)
+    return TRANSIT_WEIGHT[transit_name] * NATAL_WEIGHT.get(natal_name,0.5) * best[1] * tightness
+
+def astro_score(dt_local):
+    trans = planet_positions(dt_local)
+    total = 0.0
+    # Slow movers against natal points: broad background; fast Moon adds timing sensitivity.
+    for tname, pdata in trans.items():
+        for nname, nlon in NATAL.items():
+            if nname in ("Uranus","Neptune","Pluto"): continue
+            val = aspect_score(tname,pdata["lon"],nname,nlon)
+            if tname == "Moon": val *= 1.8
+            total += val
+    # Keep output scale stable and interpretable.
+    return max(-100.0, min(100.0, total*5.0))
+
+def tithi_yoga_karana(pos):
+    sun, moon = pos["Sun"]["lon"], pos["Moon"]["lon"]
+    elong = norm(moon-sun)
+    tithi_num = int(elong//12)+1
+    paksha = "Shukla" if tithi_num <= 15 else "Krishna"
+    tithi = (tithi_num-1)%15+1
+    yoga_num = int(norm(sun+moon)//(360/27))
+    yoga_names = ["Vishkumbha","Priti","Ayushman","Saubhagya","Shobhana","Atiganda",
+      "Sukarma","Dhriti","Shoola","Ganda","Vriddhi","Dhruva","Vyaghata","Harshana",
+      "Vajra","Siddhi","Vyatipata","Variyana","Parigha","Shiva","Siddha",
+      "Sadhya","Shubha","Shukla","Brahma","Indra","Vaidhriti"]
+    karana_names = ["Kimstughna","Bava","Balava","Kaulava","Taitila","Garaja","Vanija","Vishti"]
+    half = int(elong//6)
+    karana = karana_names[0] if half == 0 else karana_names[1 + (half-1)%7]
+    return paksha, tithi, yoga_names[yoga_num], karana
+
+def vimshottari_at(dt_local):
+    moon_lon = NATAL["Moon"]
+    span = 360/27
+    nak_index = int(moon_lon//span)
+    first_lord = NAK_LORDS[nak_index%9]
+    elapsed_fraction = (moon_lon - nak_index*span)/span
+    remaining_days = VIM_YEARS[first_lord]*YEAR_DAYS*(1-elapsed_fraction)
+    birth_utc = BIRTH_LOCAL.astimezone(ZoneInfo("UTC"))
+    birth_jd = jd_ut(BIRTH_LOCAL)
+    birth_start = BIRTH_LOCAL - timedelta(days=VIM_YEARS[first_lord]*YEAR_DAYS*elapsed_fraction)
+    # Build mahadasha sequence around birth, then locate active MD and AD.
+    start_idx = VIM_ORDER.index(first_lord)
+    md_start = birth_start
+    periods = []
+    for k in range(18):
+        lord = VIM_ORDER[(start_idx+k)%9]
+        dur = timedelta(days=VIM_YEARS[lord]*YEAR_DAYS)
+        periods.append((lord,md_start,md_start+dur))
+        md_start += dur
+    target = dt_local
+    # Extend before/after if date lies outside first two cycles.
+    if target >= periods[0][1] and target >= periods[-1][2]:
+        cur = periods[-1][2]
+        for k in range(18,45):
+            lord = VIM_ORDER[(start_idx+k)%9]
+            end = cur+timedelta(days=VIM_YEARS[lord]*YEAR_DAYS)
+            periods.append((lord,cur,end)); cur=end
+    active = next((p for p in periods if p[1] <= target < p[2]), None)
+    if active is None:
+        return "Unavailable","Unavailable"
+    md, md_s, md_e = active
+    ad_order = [VIM_ORDER[(VIM_ORDER.index(md)+i)%9] for i in range(9)]
+    cursor = md_s
+    ad = "Unavailable"
+    for sub in ad_order:
+        dur_days = VIM_YEARS[md]*YEAR_DAYS*VIM_YEARS[sub]/120
+        end = cursor+timedelta(days=dur_days)
+        if cursor <= target < end:
+            ad = sub; break
+        cursor = end
+    return md, ad
+
+def daily_report(day, close_hour=23, close_minute=55):
+    # Sample the day at 30-minute resolution, MCX India local time.
+    start = datetime.combine(day,time(9,0),TZ)
+    end = datetime.combine(day,time(close_hour,close_minute),TZ)
+    points=[]
+    t=start
+    while t <= end:
+        score=astro_score(t)
+        points.append((t,score))
+        t += timedelta(minutes=30)
+    vals=[x[1] for x in points]
+    avg=sum(vals)/len(vals)
+    # Find strongest 60-minute blocks by rolling mean, no claim of certainty.
+    windows=[]
+    for i in range(len(points)-1):
+        windows.append(( (points[i][1]+points[i+1][1])/2, points[i][0], points[i+1][0]+timedelta(minutes=30)))
+    windows.sort(key=lambda x:x[0], reverse=True)
+    buy=windows[:3]
+    sell=sorted(windows,key=lambda x:x[0])[:3]
+    # Merge overlapping candidate blocks.
+    def merge(items):
+        items=sorted(items,key=lambda x:x[1]); out=[]
+        for score,s,e in items:
+            if out and s <= out[-1][2]:
+                old=out[-1]; out[-1]=(max(old[0],score),old[1],max(old[2],e))
+            else: out.append((score,s,e))
+        return out
+    buy=merge(buy); sell=merge(sell)
+    pos=planet_positions(datetime.combine(day,time(12),TZ))
+    paksha,tithi,yoga,karana=tithi_yoga_karana(pos)
+    moon_nak,pada,_,_=nak_info(pos["Moon"]["lon"])
+    md,ad=vimshottari_at(datetime.combine(day,time(12),TZ))
+    return {"date":day,"score":avg,"direction":"Bullish bias" if avg>1.2 else "Bearish bias" if avg<-1.2 else "Neutral / mixed",
+            "moon_sign":sign_name(pos["Moon"]["lon"]),"moon_nak":moon_nak,"pada":pada,
+            "paksha":paksha,"tithi":tithi,"yoga":yoga,"karana":karana,
+            "md":md,"ad":ad,"positions":pos,"buy":buy,"sell":sell,"series":points}
+
+def fmt_time(dt): return dt.strftime("%I:%M %p")
+
+st.set_page_config(page_title="Gold Astro Intelligence",page_icon="🪙",layout="wide",initial_sidebar_state="collapsed")
+st.markdown("""
+<style>
+/* Mobile-first layout refinements; Streamlit remains the application host. */
+.block-container {padding-top: 1.1rem; padding-bottom: 2rem; max-width: 1200px;}
+[data-testid="stMetric"] {background: rgba(128,128,128,.08); padding: .65rem .75rem; border-radius: .7rem;}
+[data-testid="stDataFrame"] {width: 100%;}
+@media (max-width: 700px) {
+  .block-container {padding-left: .8rem; padding-right: .8rem;}
+  h1 {font-size: 1.55rem !important; line-height: 1.2 !important;}
+  h2 {font-size: 1.25rem !important;}
+  h3 {font-size: 1.08rem !important;}
+  [data-testid="stMetric"] {padding: .55rem; margin-bottom: .25rem;}
+  [data-testid="stMetricValue"] {font-size: 1.15rem !important;}
+  [data-testid="stMetricLabel"] {font-size: .78rem !important;}
+  [data-testid="stSidebar"] {min-width: 80vw;}
+  [data-testid="stHorizontalBlock"] {gap: .55rem;}
+  .stButton button, .stDownloadButton button {width: 100%;}
+}
+</style>
+""", unsafe_allow_html=True)
+st.title("🪙 Gold Astro Intelligence — MCX")
+st.caption("Fixed Gold MCX natal chart + date-specific astronomical calculations (Swiss Ephemeris Moshier, Lahiri sidereal). Astrology scores are experimental hypotheses, not proven price forecasts.")
+with st.sidebar:
+    st.header("Settings")
+    chosen=st.date_input("Report date (India)",value=date.today())
+    days=st.slider("Forward calendar (days)",7,45,30)
+    threshold=st.slider("Major-day score threshold",1.0,8.0,3.0,0.5)
+    st.markdown("**Reference chart**")
+    st.write("10-Nov-2003, 09:00:02 IST")
+    st.write("Mumbai • Scorpio Lagna • Taurus Moon • Krittika 3")
+    st.markdown("**Trading session**")
+    close_choice=st.selectbox("MCX Gold session close (verify official notice)",["11:55 PM","11:30 PM"],index=0)
+    close_hour,close_minute=(23,55) if close_choice=="11:55 PM" else (23,30)
+    st.caption("Winter schedule is commonly 09:00–23:55; US-DST schedule commonly ends 23:30. Verify MCX notice for the selected date.")
+
+report=daily_report(chosen,close_hour,close_minute)
+col1,col2,col3,col4=st.columns(4)
+col1.metric("Astro bias",report["direction"])
+col2.metric("Daily score",f'{report["score"]:+.2f}')
+col3.metric("Moon",f'{report["moon_sign"]} / {report["moon_nak"]}')
+col4.metric("Vimshottari",f'{report["md"]} / {report["ad"]}')
+
+st.subheader(f"Daily Panchang & Gochar — {chosen.strftime('%d %B %Y')}")
+p1,p2,p3,p4=st.columns(4)
+p1.write(f"**Tithi:** {report['paksha']} {report['tithi']}")
+p2.write(f"**Nakshatra:** {report['moon_nak']} Pada {report['pada']}")
+p3.write(f"**Yoga:** {report['yoga']}")
+p4.write(f"**Karana:** {report['karana']}")
+
+st.subheader("Graha positions (sidereal Lahiri)")
+st.caption("Transit house is counted from the fixed Scorpio natal Lagna in the uploaded chart; planetary longitude is geocentric.")
+rows=[]
+for name,p in report["positions"].items():
+    nak,pada,lord,_=nak_info(p["lon"])
+    natal_lagna_sign = int(NATAL["Ascendant"] // 30)
+    transit_house = (int(p["lon"] // 30) - natal_lagna_sign) % 12 + 1
+    rows.append({"Graha":name,"Rashi":sign_name(p["lon"]),"Degree":dms(p["lon"]),
+                 "Natal house":transit_house,"Nakshatra":nak,"Pada":pada,"Speed °/day":round(p["speed"],5),
+                 "Retrograde": "Yes" if p["retro"] else "No"})
+st.dataframe(pd.DataFrame(rows),use_container_width=True,hide_index=True)
+
+st.subheader("Intraday candidate windows — IST")
+st.caption("These are highest/lowest astrology-score windows from 30-minute samples, not execution signals. Confirm with price action, volume, volatility and risk controls.")
+a,b=st.columns(2)
+with a:
+    st.markdown("**Potential BUY-bias windows**")
+    for score,s,e in report["buy"]:
+        st.write(f"{fmt_time(s)} – {fmt_time(e)}  | score {score:+.2f}")
+with b:
+    st.markdown("**Potential SELL-bias windows**")
+    for score,s,e in report["sell"]:
+        st.write(f"{fmt_time(s)} – {fmt_time(e)}  | score {score:+.2f}")
+
+st.subheader("Intraday score curve")
+chart=pd.DataFrame({"Time":[x[0].strftime("%H:%M") for x in report["series"]],
+                    "Astro score":[x[1] for x in report["series"]]})
+st.line_chart(chart.set_index("Time"))
+
+st.subheader(f"Major-day calendar — next {days} days")
+future=[]
+for i in range(days):
+    d=chosen+timedelta(days=i)
+    if d.weekday()>=5: continue
+    r=daily_report(d,close_hour,close_minute)
+    tag="MAJOR BUY BIAS" if r["score"]>=threshold else "MAJOR SELL BIAS" if r["score"]<=-threshold else "Normal / mixed"
+    future.append({"Date":d.isoformat(),"Score":round(r["score"],2),"Astro classification":tag,
+                   "Moon Nakshatra":r["moon_nak"],"MD/AD":r["md"]+"/"+r["ad"]})
+future_df=pd.DataFrame(future)
+st.dataframe(future_df,use_container_width=True,hide_index=True)
+st.download_button("Download calendar CSV",future_df.to_csv(index=False).encode("utf-8"),
+                   file_name=f"gold_astro_calendar_{chosen.isoformat()}.csv",mime="text/csv")
+
+with st.expander("Fixed birth chart — source transcription"):
+    natal_rows=[]
+    for n,lon in NATAL.items():
+        nk,pd_,lord,_=nak_info(lon)
+        natal_rows.append({"Point":n,"Longitude":round(lon,6),"Rashi":sign_name(lon),
+                           "Degree":dms(lon),"Nakshatra":nk,"Pada":pd_})
+    st.dataframe(pd.DataFrame(natal_rows),use_container_width=True,hide_index=True)
+    st.write("Source: uploaded AstroSage 'Gold Mcx' PDF, page 3 (birth chart and graha sthiti).")
+
+with st.expander("How the score works / limitations"):
+    st.markdown("""
+- Swiss Ephemeris Moshier calculations produce geocentric sidereal longitudes; Lahiri ayanamsa is selected.
+- Daily score is an experimental weighted sum of transit-to-natal aspects. The weights and 4° orb are visible in the source code.
+- Moon's aspect contribution is amplified for intraday timing. The top/bottom sampled blocks are reported as candidate windows.
+- The software does **not** fetch MCX live prices, volume, news, contract expiry, exchange holidays or broker data.
+- It does **not** generate price targets, stop-losses or position sizes. Do not trade solely on this score.
+- A serious validation phase needs several years of MCX Gold OHLCV data, walk-forward testing, slippage/brokerage and out-of-sample results. Thresholds should be calibrated only on past data and tested on unseen data.
+""")
+st.info("For correct use, run this report after checking the official MCX holiday/special-session notice. Weekend rows are excluded; exchange holidays are not automatically detected.")
