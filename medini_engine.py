@@ -79,29 +79,39 @@ def score_transits(transits, natal):
     return score, detail
 
 def directional_windows(points, threshold=0.35):
-    """Group consecutive 15-minute samples into non-overlapping bias windows."""
+    """Group consecutive samples into non-overlapping bias windows.
+
+    Window end is the boundary after the final qualifying sample, not the
+    timestamp of that sample. This keeps displayed intervals aligned to bars.
+    """
     if not points:
         return [], []
     buy, sell = [], []
     active = None
     start = None
     values = []
-    last_time = None
-    def finish():
+
+    def finish(end_time):
         nonlocal active, start, values
         if active and values:
-            item = (sum(values) / len(values), start, last_time)
+            item = (sum(values) / len(values), start, end_time)
             (buy if active == "BUY" else sell).append(item)
         active, start, values = None, None, []
+
     for timestamp, score in points:
         side = "BUY" if score >= threshold else "SELL" if score <= -threshold else None
         if side != active:
-            finish()
+            finish(timestamp)
             if side:
                 active, start = side, timestamp
                 values = [score]
         elif side:
             values.append(score)
-        last_time = timestamp
-    finish()
+
+    if len(points) > 1:
+        final_step = points[-1][0] - points[-2][0]
+    else:
+        from datetime import timedelta
+        final_step = timedelta(minutes=15)
+    finish(points[-1][0] + final_step)
     return buy, sell
