@@ -4,6 +4,8 @@ import pandas as pd
 import math
 from datetime import datetime, date, time, timedelta
 from zoneinfo import ZoneInfo
+import json
+import urllib.request
 
 TZ = ZoneInfo("Asia/Kolkata")
 BIRTH_LOCAL = datetime(2003, 11, 10, 9, 0, 2, tzinfo=TZ)
@@ -62,6 +64,7 @@ def jd_ut(dt_local):
     hour = dt.hour + dt.minute/60 + dt.second/3600 + dt.microsecond/3.6e9
     return swe.julday(dt.year, dt.month, dt.day, hour)
 
+@st.cache_data(ttl=86400, show_spinner=False)
 def sunrise_sunset(day, lat=BIRTH_LAT, lon=BIRTH_LON):
     """Return local sunrise/sunset using Swiss Ephemeris for the selected location."""
     geopos = (lon, lat, 0.0)
@@ -80,6 +83,7 @@ def sunrise_sunset(day, lat=BIRTH_LAT, lon=BIRTH_LON):
     return to_local(rise_time[0]), to_local(set_time[0])
 
 
+@st.cache_data(ttl=21600, show_spinner=False)
 def planet_positions(dt_local):
     jd = jd_ut(dt_local)
     flags = swe.FLG_MOSEPH | swe.FLG_SPEED | swe.FLG_SIDEREAL
@@ -199,6 +203,7 @@ def vimshottari_at(dt_local):
         cursor = end
     return md, ad
 
+@st.cache_data(ttl=21600, show_spinner=False)
 def daily_report(day, close_hour=23, close_minute=55):
     # Sample the day at 30-minute resolution, MCX India local time.
     start = datetime.combine(day,time(9,0),TZ)
@@ -243,6 +248,19 @@ def daily_report(day, close_hour=23, close_minute=55):
             "buy":buy,"sell":sell,"series":points}
 
 def fmt_time(dt): return dt.strftime("%I:%M %p")
+
+API_BASE = "https://jagannatha-hora-359167915530.europe-west1.run.app"
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def external_api(endpoint, day):
+    payload = {"date": day.isoformat(), "latitude": BIRTH_LAT, "longitude": BIRTH_LON, "timezone": 5.5, "place": "Mumbai", "ayanamsa_mode": "LAHIRI"}
+    request = urllib.request.Request(API_BASE + endpoint, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json", "User-Agent": "GoldAstroIntelligence/1.1"}, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=12) as response:
+            return {"ok": True, "data": json.loads(response.read().decode("utf-8"))}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
 
 st.set_page_config(page_title="Gold Astro Intelligence",page_icon="🪙",layout="wide",initial_sidebar_state="collapsed")
 st.markdown("""
@@ -298,6 +316,26 @@ p1.write(f"**Tithi:** {report['paksha']} {report['tithi']}")
 p2.write(f"**Nakshatra:** {report['moon_nak']} Pada {report['pada']}")
 p3.write(f"**Yoga:** {report['yoga']}")
 p4.write(f"**Karana:** {report['karana']}")
+
+st.subheader("Independent online Astro-data cross-check")
+st.caption("Selected date ke liye Kundli Studio ke public Lahiri Gochar aur Panchang endpoints se alag data manga jaata hai. Yeh fixed Gold natal chart ko replace nahi karta; sirf daily transit/Panchang ka second-source comparison hai.")
+with st.spinner("Online date-specific Gochar aur Panchang verify ho raha hai..."):
+    api_gochar = external_api("/gochar", chosen)
+    api_panchang = external_api("/panchang", chosen)
+api_c1, api_c2 = st.columns(2)
+with api_c1:
+    if api_gochar["ok"]:
+        st.success("External Gochar API connected")
+        st.json(api_gochar["data"].get("gochar", api_gochar["data"]))
+    else:
+        st.warning("External Gochar API abhi available nahi: " + api_gochar["error"])
+with api_c2:
+    if api_panchang["ok"]:
+        st.success("External Panchang API connected")
+        st.json(api_panchang["data"].get("panchang", api_panchang["data"]))
+    else:
+        st.warning("External Panchang API abhi available nahi: " + api_panchang["error"])
+st.caption("Source: Kundli Studio public API. API response unavailable hone par Swiss Ephemeris calculation hi use hoti hai; external values silently substitute nahi hoti.")
 
 st.subheader("Graha positions (sidereal Lahiri)")
 st.caption("Transit house is counted from the fixed Scorpio natal Lagna in the uploaded chart; planetary longitude is geocentric. Positions shown for 12:00 IST on the selected date.")
