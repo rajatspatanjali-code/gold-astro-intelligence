@@ -24,8 +24,8 @@ NATURE = {"Sun": 0.10, "Moon": 0.05, "Mars": -0.30, "Mercury": 0.05,
 ORB = 3.0
 ASPECTS = {
     "Sun": (0, 180), "Moon": (0, 180), "Mercury": (0, 180),
-    "Venus": (0, 180), "Mars": (0, 90, 120, 180, 210, 270),
-    "Jupiter": (0, 120, 180, 240), "Saturn": (0, 60, 180, 300),
+    "Venus": (0, 180), "Mars": (0, 90, 180, 210),
+    "Jupiter": (0, 120, 180, 240), "Saturn": (0, 60, 180, 270),
     "Rahu": (0, 180), "Ketu": (0, 180),
 }
 # Target grahas are given a slightly higher feature relevance than chart angles.
