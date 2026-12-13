@@ -328,6 +328,39 @@ chart=pd.DataFrame({"Time":[x[0].strftime("%H:%M") for x in report["series"]],
                     "Astro score":[x[1] for x in report["series"]]})
 st.line_chart(chart.set_index("Time"))
 
+st.subheader("Back-date history — date-wise reports")
+st.caption("Kisi bhi purani date ka report upar Report date se khol sakte ho. Neeche selected end-date se pichhle dino ka date-wise record aur CSV export hai.")
+history_end = st.date_input("History end date", value=chosen, key="history_end_date")
+history_days = st.slider("Pichhle kitne din ka record", 7, 90, 30, key="history_days")
+history_start = history_end - timedelta(days=history_days - 1)
+history_rows = []
+history_progress = st.progress(0, text="Historical reports calculate ho rahe hain...")
+history_dates = [history_start + timedelta(days=i) for i in range(history_days)]
+for idx, hist_day in enumerate(history_dates):
+    if hist_day.weekday() < 5:
+        hist = daily_report(hist_day, close_hour, close_minute)
+        history_rows.append({
+            "Date": hist_day.isoformat(),
+            "Day": hist_day.strftime("%A"),
+            "Score": round(hist["score"], 2),
+            "Trend": hist["direction"],
+            "Tithi": f'{hist["paksha"]} {hist["tithi"]}',
+            "Nakshatra": f'{hist["moon_nak"]} Pada {hist["pada"]}',
+            "Yoga": hist["yoga"],
+            "Karana": hist["karana"],
+            "MD/AD": hist["md"] + "/" + hist["ad"],
+            "BUY windows (IST)": "; ".join(f"{fmt_time(s)}-{fmt_time(e)}" for _, s, e in hist["buy"]),
+            "SELL windows (IST)": "; ".join(f"{fmt_time(s)}-{fmt_time(e)}" for _, s, e in hist["sell"]),
+        })
+    history_progress.progress((idx + 1) / history_days, text=f"Historical reports: {idx + 1}/{history_days}")
+history_progress.empty()
+history_df = pd.DataFrame(history_rows)
+st.caption(f"Showing {history_start.strftime('%d-%m-%Y')} to {history_end.strftime('%d-%m-%Y')}. Weekend dates are skipped; MCX holidays are not automatically detected.")
+st.dataframe(history_df, use_container_width=True, hide_index=True)
+st.download_button("Download back-date history CSV", history_df.to_csv(index=False).encode("utf-8"),
+                   file_name=f"gold_astro_history_{history_start.isoformat()}_to_{history_end.isoformat()}.csv",
+                   mime="text/csv", key="download_history_csv")
+
 st.subheader(f"Major-day calendar — next {days} days")
 future=[]
 for i in range(days):
