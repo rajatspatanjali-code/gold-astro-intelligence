@@ -78,9 +78,11 @@ def sunrise_sunset(day, lat=BIRTH_LAT, lon=BIRTH_LON):
         return None, None
     def to_local(jd_value):
         year, month, day_num, hour = swe.revjul(jd_value, swe.GREG_CAL)
-        h = int(hour); minute_float = (hour-h)*60
-        m = int(minute_float); sec = round((minute_float-m)*60)
-        return datetime(year, month, day_num, h, m, sec, tzinfo=ZoneInfo("UTC")).astimezone(TZ)
+        # Convert the fractional hour as total seconds so rounding at a minute/day
+        # boundary safely carries into the next minute/day (never creates second=60).
+        total_seconds = round(hour * 3600)
+        utc_value = datetime(year, month, day_num, tzinfo=ZoneInfo("UTC")) + timedelta(seconds=total_seconds)
+        return utc_value.astimezone(TZ)
     return to_local(rise_time[0]), to_local(set_time[0])
 
 
